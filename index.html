@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1A1919">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Baustelle">
+<title>Baustelle</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="kopf">
+    <button id="btnMenue" class="kopfknopf" type="button" aria-label="Menü">&#9776;</button>
+    <div class="kopftext">
+      <div id="kopfTitel" class="kopftitel">Baustelle</div>
+      <div id="kopfInfo" class="kopfinfo"></div>
+    </div>
+  </header>
+
+  <nav id="navleiste" hidden>
+    <button id="btnPlaene" class="knopf" type="button">Pläne</button>
+    <button id="btnAenderungen" class="knopf" type="button">Änderungen <span id="zaehler" class="zaehler">0</span></button>
+    <span class="abstand"></span>
+    <button id="btnSpeichern" class="knopf haupt" type="button">Ergebnis speichern</button>
+  </nav>
+
+  <main id="haupt">
+    <section id="ansichtStart" class="ansicht scroll" hidden>
+      <div class="mitte">
+        <h1>Baustelle</h1>
+        <p>Noch kein Baustellenpaket geöffnet.</p>
+        <p class="grau">Das Paket kommt aus dem Dashboard (Datei „…_Baustelle_….json“) und liegt zum Beispiel in OneDrive oder in Dateien.</p>
+        <button id="btnStartOeffnen" class="knopf haupt gross" type="button">Paket öffnen</button>
+      </div>
+    </section>
+
+    <section id="ansichtPlaene" class="ansicht scroll" hidden>
+      <div class="liste" id="planListe"></div>
+    </section>
+
+    <section id="ansichtAenderungen" class="ansicht scroll" hidden>
+      <div class="liste" id="aenderungsListe"></div>
+    </section>
+
+    <section id="ansichtPlan" class="ansicht plan" hidden>
+      <div class="plan-spalte">
+        <div id="planFlaeche">
+          <img id="planBild" alt="" draggable="false">
+          <svg id="planLinien" aria-hidden="true"></svg>
+          <div id="planMarken"></div>
+          <div id="planName" class="planname"></div>
+          <button id="btnGanz" class="knopf schwebend" type="button">Ganzer Plan</button>
+          <div id="planMeldung" class="planmeldung" hidden></div>
+        </div>
+      </div>
+      <aside id="blatt" hidden aria-label="Punkt bewerten"></aside>
+    </section>
+  </main>
+</div>
+
+<div id="hinweis" role="status" aria-live="polite" hidden></div>
+<div id="modal" hidden></div>
+<input type="file" id="dateiwahl" accept=".json,application/json" hidden>
+<script src="app.js"></script>
+</body>
+</html>

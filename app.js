@@ -3,7 +3,7 @@
 'use strict';
 (function () {
 
-  var APP_VERSION = '1.0.0';
+  var APP_VERSION = '1.0.1';
   var FORMAT_PAKET = 'Baustellendashboard-Baustellenpaket';
   var FORMAT_ERGEBNIS = 'Baustellendashboard-Baustellenergebnis';
   var NAME_KEY = 'baustelle.erfasstVon';
@@ -1068,7 +1068,6 @@
       await fehlerZeigen('Lokaler Speicher', e);
     }
     zeige(zustand.paket ? 'plaene' : 'start');
-    if (!zustand.name) await namenFragen(true);
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       var hatteSteuerung = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.register('sw.js').catch(function (e) { if (window.console) console.warn('Service Worker:', e); });
@@ -1077,6 +1076,7 @@
         hatteSteuerung = true;
       });
     }
+    if (!zustand.name) await namenFragen(true);
   }
 
   // Fuer Pruefung und Fehlersuche

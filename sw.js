@@ -1,6 +1,6 @@
 // Service Worker der Baustellen-App: alle App-Dateien liegen im Zwischenspeicher, die App startet ohne Netz.
 // Bei jeder Aenderung an einer App-Datei VERSION anheben - sonst bleibt die alte Fassung im Zwischenspeicher.
-const VERSION = 'baustelle-1.0.0';
+const VERSION = 'baustelle-1.0.1';
 const DATEIEN = [
   './',
   'index.html',

@@ -112,6 +112,26 @@ h1 { font-size: 28px; margin: 0 0 12px; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .schwebend { position: absolute; right: 10px; top: 10px; background: rgba(255,255,255,.95); }
+.planknoepfe { position: absolute; right: 10px; top: 10px; display: flex; gap: 8px; z-index: 6; }
+.planknoepfe .knopf { background: rgba(255,255,255,.95); }
+.planknoepfe .knopf.aktiv { background: var(--tinte); color: #fff; }
+.notizleiste {
+  position: absolute; left: 50%; top: 62px; transform: translateX(-50%); max-width: 90%; z-index: 6;
+  padding: 8px 14px; border-radius: 10px; background: var(--tinte); color: #fff; font-weight: 600; pointer-events: none;
+}
+#planFlaeche.notizmodus { cursor: crosshair; }
+
+/* Notizen auf dem Plan (16.12.2026): Kasten wie der Hinweis im Programm - weiss, dunkler Rahmen, linke obere Ecke an der
+   Stelle. Eigene Notizen mit Akzentrand; Hinweise aus dem Buero grau gerahmt und nur zum Ansehen. */
+.notiz {
+  position: absolute; left: 0; top: 0; margin: 0; z-index: 2; pointer-events: auto; cursor: pointer; will-change: transform;
+  max-width: 240px; padding: 6px 9px; border: 2px solid var(--tinte); border-radius: 6px; background: rgba(255,255,255,.96);
+  color: var(--tinte); font: inherit; font-size: 14px; line-height: 1.3; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
+  box-shadow: 0 0 0 3px var(--akzent), 0 1px 4px rgba(0,0,0,.3);
+}
+.notiz.buero { border-color: #5b6472; box-shadow: 0 1px 4px rgba(0,0,0,.25); color: #333; }
+.notizchip { display: flex; align-items: center; justify-content: center; color: #fff; font-size: 16px; background: var(--akzent) !important; }
+.notiztext { white-space: pre-wrap; }
 .planmeldung {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); max-width: 80%;
   padding: 14px 18px; background: var(--weiss); border: 1px solid var(--linie); border-radius: 12px; text-align: center;

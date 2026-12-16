@@ -3,10 +3,12 @@
 'use strict';
 (function () {
 
-  var APP_VERSION = '1.0.1';
+  var APP_VERSION = '1.1.0';
   var FORMAT_PAKET = 'Baustellendashboard-Baustellenpaket';
   var FORMAT_ERGEBNIS = 'Baustellendashboard-Baustellenergebnis';
   var NAME_KEY = 'baustelle.erfasstVon';
+  // Ergebnis: Version 2 nur, wenn Notizen dabei sind (16.12.2026) - ohne Notizen bleibt es Version 1, die auch ein
+  // Dashboard vor 2.1.11 liest. Pakete der Version 1 und 2 werden gelesen.
 
   // ------------------------------------------------------------------ Zustand
   var zustand = {
@@ -15,6 +17,8 @@
     index: null,                 // Nachschlagetabellen zum Paket
     schema: null,                // ausgewertetes Bewertungsschema
     aenderungen: new Map(),      // PunktId -> Aenderung
+    notizen: new Map(),          // Id -> eigene Notiz auf dem Plan (vor Ort gesetzt)
+    notizModus: null,            // null | { art: 'neu' } | { art: 'verschieben', id }
     ergebnis: { anzahl: 0, zuletzt: null },
     ansicht: 'start',
     auswahlId: null,
@@ -25,7 +29,7 @@
 
   var ansicht = {                // Plananzeige
     plan: null, seite: null, B: 1, H: 1, s: 1, tx: 0, ty: 0, vw: 0, vh: 0, fit: 1,
-    ganz: true, marken: [], sichtbarFuer: null, bildUrl: null, laden: 0, key: null
+    ganz: true, marken: [], notizMarken: [], sichtbarFuer: null, bildUrl: null, laden: 0, key: null
   };
 
   // ------------------------------------------------------------------ kleine Helfer
@@ -52,6 +56,7 @@
   }
 
   function rund(v) { return Math.round(v * 1000) / 1000; }
+  function rund4(v) { return Math.round(v * 10000) / 10000; }
   function pctText(w) { return String(Math.round(w * 1000) / 10).replace('.', ','); }
   function formatWert(w) { return (w === null || w === undefined) ? '–' : pctText(w) + ' %'; }
   function zwei(n) { return (n < 10 ? '0' : '') + n; }
@@ -154,13 +159,15 @@
   function dbOeffnen() {
     return new Promise(function (ok, fehler) {
       if (!window.indexedDB) { fehler(new Error('Dieser Browser kann nichts lokal speichern (IndexedDB fehlt).')); return; }
-      var r = indexedDB.open('baustelle', 1);
+      var r = indexedDB.open('baustelle', 2);
       r.onupgradeneeded = function () {
         var d = r.result;
-        d.createObjectStore('paket');
-        d.createObjectStore('bilder');
-        d.createObjectStore('aenderungen', { keyPath: 'PunktId' });
-        d.createObjectStore('meta');
+        function neu(name, opt) { if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, opt); }
+        neu('paket');
+        neu('bilder');
+        neu('aenderungen', { keyPath: 'PunktId' });
+        neu('meta');
+        neu('notizen', { keyPath: 'Id' });   // Version 2 (16.12.2026)
       };
       r.onsuccess = function () { ok(r.result); };
       r.onerror = function () { fehler(r.error || new Error('Lokaler Speicher lässt sich nicht öffnen.')); };
@@ -203,10 +210,15 @@
     if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('Die Datei enthält kein Baustellenpaket.');
     if (p.Format === FORMAT_ERGEBNIS) throw new Error('Das ist ein Baustellenergebnis, kein Baustellenpaket. Bitte die Paketdatei („…_Baustelle_….json“ ohne „Ergebnis“) öffnen.');
     if (p.Format !== FORMAT_PAKET) throw new Error('Das ist keine Baustellenpaket-Datei (Format: ' + (p.Format ? '„' + p.Format + '“' : 'fehlt') + ').');
-    if (p.Version !== 1) {
-      if (typeof p.Version === 'number' && p.Version > 1) throw new Error('Das Paket hat die Version ' + p.Version + '. Diese App versteht Version 1. Bitte die App aktualisieren (neu laden) oder ein Paket in Version 1 erzeugen.');
-      throw new Error('Unbekannte Paketversion: ' + p.Version + '. Diese App versteht Version 1.');
+    if (p.Version !== 1 && p.Version !== 2) {
+      if (typeof p.Version === 'number' && p.Version > 2) throw new Error('Das Paket hat die Version ' + p.Version + '. Diese App versteht Version 1 und 2. Bitte die App aktualisieren (neu laden).');
+      throw new Error('Unbekannte Paketversion: ' + p.Version + '. Diese App versteht Version 1 und 2.');
     }
+    if (p.Notizen !== undefined && p.Notizen !== null && !Array.isArray(p.Notizen)) throw new Error('„Notizen“ muss eine Liste sein.');
+    (p.Notizen || []).forEach(function (n, i) {
+      if (!n || typeof n.PlanId !== 'string' || typeof n.Seite !== 'number' || typeof n.X !== 'number' || typeof n.Y !== 'number')
+        throw new Error('Notiz ' + (i + 1) + ' im Paket hat keinen Plan, keine Seite oder keine Lage.');
+    });
     if (typeof p.PaketId !== 'string' || !p.PaketId) throw new Error('Im Paket fehlt die PaketId.');
     if (!p.Bauvorhaben || typeof p.Bauvorhaben.Nummer !== 'string') throw new Error('Im Paket fehlt Bauvorhaben.Nummer.');
     ['Positionen', 'Plaene', 'Punkte'].forEach(function (k) {
@@ -259,7 +271,7 @@
 
   function paketIndexieren() {
     var p = zustand.paket;
-    var ix = { positionen: new Map(), plaene: new Map(), punkte: new Map(), jeSeite: new Map() };
+    var ix = { positionen: new Map(), plaene: new Map(), punkte: new Map(), jeSeite: new Map(), bueroNotizen: new Map() };
     p.Positionen.forEach(function (x) { ix.positionen.set(x.Id, x); });
     p.Plaene.forEach(function (pl) { ix.plaene.set(pl.Id, pl); });
     p.Punkte.forEach(function (pt) {
@@ -267,6 +279,11 @@
       var k = sKey(pt.PlanId, pt.Seite);
       if (!ix.jeSeite.has(k)) ix.jeSeite.set(k, []);
       ix.jeSeite.get(k).push(pt);
+    });
+    (p.Notizen || []).forEach(function (n) {
+      var k = sKey(n.PlanId, n.Seite);
+      if (!ix.bueroNotizen.has(k)) ix.bueroNotizen.set(k, []);
+      ix.bueroNotizen.get(k).push(n);
     });
     zustand.index = ix;
     zustand.schema = schemaAuswerten(p.Bewertungsschema);
@@ -282,12 +299,15 @@
     if (a) return { wert: norm(a.Wert), bemerkung: norm(a.Bemerkung), geaendert: true };
     return { wert: norm(pt.Wert), bemerkung: norm(pt.Bemerkung), geaendert: false };
   }
+  /** Werte und Bemerkungen an Punkten plus eigene Notizen - alles, was ins Ergebnis geht. */
+  function anzahlAenderungen() { return zustand.aenderungen.size + zustand.notizen.size; }
   function ungesichert() {
-    if (!zustand.aenderungen.size) return false;
+    if (!anzahlAenderungen()) return false;
     if (!zustand.ergebnis.zuletzt) return true;
     var neuer = false;
     zustand.aenderungen.forEach(function (a) { if (a.Am > zustand.ergebnis.zuletzt) neuer = true; });
-    return neuer;
+    zustand.notizen.forEach(function (n) { if (n.Am > zustand.ergebnis.zuletzt) neuer = true; });
+    return neuer || zustand.ergebnis.geloeschteNotiz === true;
   }
 
   function aenderungSetzen(pt, wert, bemerkung) {
@@ -310,6 +330,28 @@
     return dbSchreiben(['aenderungen'], function (t) { t.objectStore('aenderungen').delete(pt.Id); });
   }
 
+  // ---- Notizen auf dem Plan (16.12.2026): freier Text an einer Stelle, X/Y = linke obere Ecke als Anteil der Seite
+  function neueId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '');
+    var s = '';
+    for (var i = 0; i < 32; i++) s += Math.floor(Math.random() * 16).toString(16);
+    return s;
+  }
+  function notizSpeichern(n) {
+    n.Am = isoJetzt();
+    zustand.notizen.set(n.Id, n);
+    return dbSchreiben(['notizen'], function (t) { t.objectStore('notizen').put(n); });
+  }
+  async function notizLoeschen(n) {
+    zustand.notizen.delete(n.Id);
+    // Stand ein Ergebnis mit dieser Notiz schon im OneDrive, ist das Loeschen eine Aenderung, die noch zu speichern ist.
+    if (zustand.ergebnis.zuletzt && n.Am <= zustand.ergebnis.zuletzt) {
+      zustand.ergebnis.geloeschteNotiz = true;
+      try { await dbSchreiben(['meta'], function (t) { t.objectStore('meta').put(zustand.ergebnis, 'ergebnis'); }); } catch (e) { /* nur Anzeige */ }
+    }
+    return dbSchreiben(['notizen'], function (t) { t.objectStore('notizen').delete(n.Id); });
+  }
+
   // ------------------------------------------------------------------ Paket laden
   async function paketEinlesen(text, optionen) {
     var p;
@@ -318,7 +360,7 @@
     pruefePaket(p);
 
     if (zustand.paket && !(optionen && optionen.ohneFrage)) {
-      var n = zustand.aenderungen.size;
+      var n = anzahlAenderungen();
       if (n > 0) {
         var ungesicherte = ungesichert();
         var ok = await frage('Neues Paket öffnen?',
@@ -348,10 +390,11 @@
     p = null;
 
     try {
-      await dbSchreiben(['paket', 'bilder', 'aenderungen', 'meta'], function (t) {
+      await dbSchreiben(['paket', 'bilder', 'aenderungen', 'meta', 'notizen'], function (t) {
         t.objectStore('paket').clear();
         t.objectStore('bilder').clear();
         t.objectStore('aenderungen').clear();
+        t.objectStore('notizen').clear();
         t.objectStore('meta').clear();
         t.objectStore('paket').put(kopie, 'aktuell');
         blobs.forEach(function (b) { t.objectStore('bilder').put(b[1], b[0]); });
@@ -361,6 +404,8 @@
 
     zustand.paket = kopie;
     zustand.aenderungen = new Map();
+    zustand.notizen = new Map();
+    zustand.notizModus = null;
     zustand.ergebnis = { anzahl: 0, zuletzt: null };
     zustand.auswahlId = null;
     zustand.entwurf = null;
@@ -404,12 +449,18 @@
         BemerkungVorher: norm(a.BemerkungVorher), Bemerkung: norm(a.Bemerkung), Am: a.Am
       });
     });
-    liste.sort(function (x, y) { return x.Am < y.Am ? -1 : x.Am > y.Am ? 1 : 0; });
-    return {
-      Format: FORMAT_ERGEBNIS, Version: 1, PaketId: zustand.paket.PaketId,
+    function nachZeit(x, y) { return x.Am < y.Am ? -1 : x.Am > y.Am ? 1 : 0; }
+    liste.sort(nachZeit);
+    var notizen = Array.from(zustand.notizen.values()).map(function (n) {
+      return { Id: n.Id, PlanId: n.PlanId, Seite: n.Seite, X: rund4(n.X), Y: rund4(n.Y), Text: n.Text, Am: n.Am };
+    }).sort(nachZeit);
+    var erg = {
+      Format: FORMAT_ERGEBNIS, Version: notizen.length ? 2 : 1, PaketId: zustand.paket.PaketId,
       Bauvorhaben: { Nummer: zustand.paket.Bauvorhaben.Nummer },
       ErfasstVon: zustand.name, GespeichertAm: isoJetzt(), Aenderungen: liste
     };
+    if (notizen.length) erg.Notizen = notizen;
+    return erg;
   }
   function ergebnisDateiname(erg) {
     return dateiSicher(zustand.paket.Bauvorhaben.Nummer) + '_Baustelle_' + dateiStempel(zustand.paket.ErstelltAm) +
@@ -418,7 +469,7 @@
 
   async function ergebnisSpeichern() {
     if (!zustand.paket) return;
-    if (!zustand.aenderungen.size) { await meldung('Keine Änderungen', 'Gegenüber dem Paket wurde nichts geändert. Es gibt nichts zu speichern.'); return; }
+    if (!anzahlAenderungen() && !zustand.ergebnis.geloeschteNotiz) { await meldung('Keine Änderungen', 'Gegenüber dem Paket wurde nichts geändert und keine Notiz gesetzt. Es gibt nichts zu speichern.'); return; }
     if (!zustand.name) { var n = await namenFragen(true); if (!n) return; }
     var erg = ergebnisBauen();
     var name = ergebnisDateiname(erg);
@@ -446,7 +497,7 @@
       }
     } catch (e) { await fehlerZeigen('Ergebnis lässt sich nicht speichern', e); return; }
 
-    zustand.ergebnis = { anzahl: zustand.ergebnis.anzahl + 1, zuletzt: erg.GespeichertAm };
+    zustand.ergebnis = { anzahl: zustand.ergebnis.anzahl + 1, zuletzt: erg.GespeichertAm, geloeschteNotiz: false };
     try { await dbSchreiben(['meta'], function (t) { t.objectStore('meta').put(zustand.ergebnis, 'ergebnis'); }); } catch (e) { /* nur Anzeige */ }
     kopfAktualisieren();
     if (zustand.ansicht === 'aenderungen') aenderungenZeichnen();
@@ -454,8 +505,9 @@
       (weg === 'geteilt'
         ? 'Im Teilen-Blatt „In Dateien sichern“ wählen und OneDrive als Ort nehmen. '
         : 'Die Datei „' + name + '“ liegt jetzt im Download-Ordner. ') +
-      'Die ' + erg.Aenderungen.length + (erg.Aenderungen.length === 1 ? ' Änderung bleibt' : ' Änderungen bleiben') +
-      ' in der App erhalten, bis ein neues Paket geöffnet wird.');
+      'Die ' + erg.Aenderungen.length + (erg.Aenderungen.length === 1 ? ' Änderung' : ' Änderungen') +
+      (erg.Notizen ? ' und ' + erg.Notizen.length + (erg.Notizen.length === 1 ? ' Notiz' : ' Notizen') : '') +
+      ' bleiben in der App erhalten, bis ein neues Paket geöffnet wird.');
   }
 
   // ------------------------------------------------------------------ Navigation und Zeichnen
@@ -475,7 +527,7 @@
   function kopfAktualisieren() {
     var p = zustand.paket;
     $('kopfTitel').textContent = p ? p.Bauvorhaben.Nummer + (p.Bauvorhaben.Bezeichnung ? ' – ' + p.Bauvorhaben.Bezeichnung : '') : 'Baustelle';
-    var n = zustand.aenderungen.size;
+    var n = anzahlAenderungen();
     $('kopfInfo').textContent = p
       ? 'Paket vom ' + datumZeit(p.ErstelltAm) + ' · ' + n + (n === 1 ? ' Änderung' : ' Änderungen')
       : 'Offline-Bewertung der Grundrisspunkte';
@@ -493,12 +545,13 @@
       pl.Seiten.forEach(function (s) {
         var punkte = zustand.index.jeSeite.get(sKey(pl.Id, s.Seite)) || [];
         var geaendert = punkte.filter(function (pt) { return zustand.aenderungen.has(pt.Id); }).length;
+        var notizen = notizenAufSeite(pl.Id, s.Seite).length;
         gezeigt++;
         liste.append(h('button', { class: 'zeile', type: 'button', onclick: function () { planOeffnen(pl.Id, s.Seite); } },
           h('div', { class: 'haupttext' }, h('div', { class: 'titel', text: pl.Name }), h('div', { class: 'klein', text: 'Seite ' + s.Seite })),
           h('div', { class: 'rechts' },
             h('div', null, h('b', { text: punkte.length }), punkte.length === 1 ? ' Punkt' : ' Punkte'),
-            h('div', { text: geaendert + ' geändert' }))));
+            h('div', { text: geaendert + ' geändert' + (notizen ? ' · ' + notizen + (notizen === 1 ? ' Notiz' : ' Notizen') : '') }))));
       });
     });
     if (!gezeigt) liste.append(h('p', { class: 'grau', text: 'Das Paket enthält keine Pläne.' }));
@@ -508,10 +561,20 @@
     var liste = $('aenderungsListe');
     liste.replaceChildren();
     var e = zustand.ergebnis;
-    var n = zustand.aenderungen.size;
+    var n = anzahlAenderungen();
     liste.append(h('div', { class: 'listenkopf', text: n + (n === 1 ? ' Änderung' : ' Änderungen') + ' gegenüber dem Paket · ' +
       (e.anzahl ? 'Ergebnis ' + e.anzahl + '× gespeichert, zuletzt ' + datumZeit(e.zuletzt) : 'Ergebnis noch nicht gespeichert') }));
-    if (!n) { liste.append(h('p', { class: 'grau', text: 'Noch keine Änderungen. Punkte im Plan antippen und bewerten.' })); return; }
+    if (!n) { liste.append(h('p', { class: 'grau', text: 'Noch keine Änderungen. Punkte im Plan antippen und bewerten, oder mit „Notiz“ einen Text auf den Plan setzen.' })); return; }
+    Array.from(zustand.notizen.values()).sort(function (a, b) { return a.Am < b.Am ? 1 : a.Am > b.Am ? -1 : 0; }).forEach(function (no) {
+      var plan = zustand.index.plaene.get(no.PlanId);
+      liste.append(h('button', { class: 'zeile', type: 'button', onclick: function () { planOeffnen(no.PlanId, no.Seite, null, no.Id); } },
+        h('div', { class: 'farbchip notizchip', text: '✎' }),
+        h('div', { class: 'haupttext' },
+          h('div', { class: 'titel', text: 'Notiz' }),
+          h('div', { class: 'klein notiztext', text: no.Text }),
+          h('div', { class: 'klein', text: plan ? plan.Name + ', Seite ' + no.Seite : '' })),
+        h('div', { class: 'rechts' }, h('div', { class: 'wechsel', text: 'neu' }), h('div', { text: datumZeit(no.Am) }))));
+    });
     var alle = Array.from(zustand.aenderungen.values()).sort(function (a, b) { return a.Am < b.Am ? 1 : a.Am > b.Am ? -1 : 0; });
     alle.forEach(function (a) {
       var pt = zustand.index.punkte.get(a.PunktId);
@@ -593,7 +656,7 @@
     });
   }
 
-  async function planOeffnen(planId, seiteNr, punktId) {
+  async function planOeffnen(planId, seiteNr, punktId, notizId) {
     var plan = zustand.index.plaene.get(planId);
     var seite = plan && plan.Seiten.find(function (s) { return s.Seite === seiteNr; });
     if (!seite) return;
@@ -610,6 +673,8 @@
     $('planMarken').replaceChildren();
     $('planLinien').replaceChildren();
     ansicht.marken = [];
+    ansicht.notizMarken = [];
+    notizModusSetzen(null);
     var mm = $('planMeldung');
     mm.textContent = 'Plan wird geladen …';
     mm.hidden = false;
@@ -633,6 +698,7 @@
     markenAufbauen();
     markenPositionieren();
     if (punktId) punktWaehlen(punktId);
+    if (notizId && zustand.notizen.get(notizId)) { var no = zustand.notizen.get(notizId); punktSichtbar(no); }
   }
 
   // ---- Marken
@@ -661,7 +727,135 @@
     });
     schilder.forEach(function (s) { host.append(s); });
     dots.forEach(function (d) { host.append(d); });
+    notizenAufbauen();
     markenStil();
+  }
+
+  // ---- Notizen auf dem Plan
+  function notizenAufSeite(planId, seite) {
+    return Array.from(zustand.notizen.values()).filter(function (n) { return n.PlanId === planId && n.Seite === seite; });
+  }
+  function notizenAufbauen() {
+    var host = $('planMarken');
+    ansicht.notizMarken.forEach(function (m) { m.el.remove(); });
+    ansicht.notizMarken = [];
+    if (!ansicht.plan) return;
+    var buero = (zustand.index.bueroNotizen.get(ansicht.key) || []);
+    buero.forEach(function (n) {
+      var el = h('button', { class: 'notiz buero', type: 'button', 'aria-label': 'Hinweis aus dem Büro: ' + (n.Text || ''),
+        onclick: function () { notizAnsehen(n); } }, n.Text || '');
+      host.append(el);
+      ansicht.notizMarken.push({ n: n, el: el });
+    });
+    notizenAufSeite(ansicht.plan.Id, ansicht.seite.Seite).forEach(function (n) {
+      var el = h('button', { class: 'notiz', type: 'button', 'aria-label': 'Notiz: ' + n.Text,
+        onclick: function () { notizBearbeiten(n); } }, n.Text);
+      host.append(el);
+      ansicht.notizMarken.push({ n: n, el: el });
+    });
+    notizenPositionieren();
+  }
+  function notizenPositionieren() {
+    var f = ansicht.s, B = ansicht.B, H = ansicht.H, tx = ansicht.tx, ty = ansicht.ty;
+    ansicht.notizMarken.forEach(function (m) {
+      var sx = tx + m.n.X * B * f, sy = ty + m.n.Y * H * f;
+      m.el.style.transform = 'translate(' + sx.toFixed(1) + 'px,' + sy.toFixed(1) + 'px)';
+    });
+  }
+
+  function notizModusSetzen(modus) {
+    zustand.notizModus = modus;
+    var knopf = $('btnNotiz');
+    if (knopf) {
+      knopf.classList.toggle('aktiv', !!modus);
+      knopf.textContent = modus ? 'Abbrechen' : '+ Notiz';
+    }
+    var leiste = $('notizLeiste');
+    if (leiste) {
+      leiste.hidden = !modus;
+      leiste.textContent = !modus ? '' : modus.art === 'neu'
+        ? 'Stelle für die Notiz antippen (linke obere Ecke des Textes).'
+        : 'Neue Stelle für die Notiz antippen.';
+    }
+    $('planFlaeche').classList.toggle('notizmodus', !!modus);
+  }
+
+  /** Ein Tippen auf den Plan im Notizmodus: aus Bildschirm- in Plankoordinaten (0..1). */
+  async function notizStelleGetippt(px, py) {
+    var modus = zustand.notizModus;
+    if (!modus || !ansicht.plan) return;
+    var x = (px - ansicht.tx) / (ansicht.s * ansicht.B), y = (py - ansicht.ty) / (ansicht.s * ansicht.H);
+    if (x < 0 || x > 1 || y < 0 || y > 1) { hinweisZeigen('Bitte auf den Plan tippen.'); return; }
+    notizModusSetzen(null);
+    if (modus.art === 'verschieben') {
+      var alt = zustand.notizen.get(modus.id);
+      if (!alt) return;
+      try { await notizSpeichern(Object.assign({}, alt, { X: x, Y: y })); }
+      catch (e) { await fehlerZeigen('Notiz lässt sich nicht speichern', speicherFehler(e)); return; }
+      notizenAufbauen();
+      kopfAktualisieren();
+      hinweisZeigen('Notiz verschoben.');
+      return;
+    }
+    var text = await notizTextFragen('Neue Notiz', '');
+    if (text === null) return;
+    var n = { Id: neueId(), PlanId: ansicht.plan.Id, Seite: ansicht.seite.Seite, X: x, Y: y, Text: text };
+    try { await notizSpeichern(n); }
+    catch (e) { await fehlerZeigen('Notiz lässt sich nicht speichern', speicherFehler(e)); return; }
+    notizenAufbauen();
+    kopfAktualisieren();
+    hinweisZeigen('Notiz gesetzt. Antippen zum Ändern, Verschieben oder Löschen.');
+  }
+
+  /** Fragt den Text; null = abgebrochen. Leerer Text wird nicht angenommen. */
+  function notizTextFragen(titel, vorgabe, extra) {
+    return modalZeigen(function (dlg, zu) {
+      var feld = h('textarea', { class: 'feld', rows: '4', maxlength: '500', 'aria-label': 'Text der Notiz', placeholder: 'Text der Notiz' });
+      feld.value = vorgabe || '';
+      var fehler = h('div', { class: 'fehlertext', hidden: true, text: 'Bitte einen Text eingeben.' });
+      function ok() {
+        var t = feld.value.replace(/\s+$/, '').replace(/^\s+/, '');
+        if (!t) { fehler.hidden = false; feld.focus(); return; }
+        zu(t);
+      }
+      var knoepfe = h('div', { class: 'knoepfe' });
+      (extra || []).forEach(function (x) {
+        knoepfe.append(h('button', { class: 'knopf', type: 'button', text: x.text, onclick: function () { zu({ aktion: x.aktion }); } }));
+      });
+      knoepfe.append(h('button', { class: 'knopf', type: 'button', text: 'Abbrechen', onclick: function () { zu(null); } }),
+        h('button', { class: 'knopf haupt', type: 'button', text: 'Speichern', onclick: ok }));
+      dlg.append(h('h2', { text: titel }), feld, fehler, knoepfe);
+    }, true).then(function (w) { return w === undefined ? null : w; });
+  }
+
+  async function notizBearbeiten(n) {
+    if (zustand.notizModus) return;
+    var w = await notizTextFragen('Notiz', n.Text, [{ text: 'Löschen', aktion: 'loeschen' }, { text: 'Verschieben', aktion: 'verschieben' }]);
+    if (w === null) return;
+    if (typeof w === 'object' && w.aktion === 'verschieben') { notizModusSetzen({ art: 'verschieben', id: n.Id }); return; }
+    if (typeof w === 'object' && w.aktion === 'loeschen') {
+      if (!(await frage('Notiz löschen?', '„' + n.Text + '“ wird gelöscht.', 'Löschen'))) return;
+      try { await notizLoeschen(n); }
+      catch (e) { await fehlerZeigen('Notiz lässt sich nicht löschen', speicherFehler(e)); return; }
+      notizenAufbauen();
+      kopfAktualisieren();
+      hinweisZeigen('Notiz gelöscht.');
+      return;
+    }
+    if (w === n.Text) return;
+    try { await notizSpeichern(Object.assign({}, n, { Text: w })); }
+    catch (e) { await fehlerZeigen('Notiz lässt sich nicht speichern', speicherFehler(e)); return; }
+    notizenAufbauen();
+    kopfAktualisieren();
+  }
+
+  function notizAnsehen(n) {
+    if (zustand.notizModus) return;
+    return modalZeigen(function (dlg, zu) {
+      dlg.append(h('h2', { text: 'Hinweis aus dem Büro' }), h('p', { class: 'notiztext', text: n.Text || '' }),
+        h('p', { class: 'grau', text: (n.Von ? 'Von ' + n.Von + (n.Am ? ', ' + n.Am : '') + '. ' : '') + 'Hinweise aus dem Büro lassen sich hier nur ansehen.' }),
+        h('div', { class: 'knoepfe' }, h('button', { class: 'knopf haupt', type: 'button', text: 'OK', onclick: function () { zu(true); } })));
+    }, true);
   }
 
   function markenStil() {
@@ -679,6 +873,7 @@
   }
 
   function markenPositionieren() {
+    notizenPositionieren();
     var f = ansicht.s, B = ansicht.B, H = ansicht.H, tx = ansicht.tx, ty = ansicht.ty;
     ansicht.marken.forEach(function (m) {
       var sx = tx + m.pt.X * B * f, sy = ty + m.pt.Y * H * f;
@@ -752,6 +947,12 @@
     });
     function ende(e) {
       if (!zeiger.has(e.pointerId)) return;
+      // Ein Tippen ohne Verschieben im Notizmodus setzt die Notiz (nicht auf Knoepfen).
+      if (e.type === 'pointerup' && zustand.notizModus && geste && geste.art === 'warten' && zeiger.size === 1 &&
+          !(e.target && e.target.closest && e.target.closest('button'))) {
+        var r = rel(e);
+        setTimeout(function () { notizStelleGetippt(r.x, r.y); }, 0);
+      }
       zeiger.delete(e.pointerId);
       if (zeiger.size === 0) geste = null;
       else if (zeiger.size === 1) panStart('pan');
@@ -788,6 +989,7 @@
 
   // ------------------------------------------------------------------ Bewerten
   function punktWaehlen(punktId) {
+    if (zustand.notizModus) return;
     var pt = zustand.index.punkte.get(punktId);
     if (!pt) return;
     zustand.auswahlId = punktId;
@@ -1016,7 +1218,7 @@
       var m = h('div', { class: 'menue' },
         eintrag('Paket öffnen', oeffneDateiwahl, true),
         zustand.paket ? eintrag('Pläne', function () { zeige('plaene'); }) : null,
-        zustand.paket ? eintrag('Änderungen (' + zustand.aenderungen.size + ')', function () { zeige('aenderungen'); }) : null,
+        zustand.paket ? eintrag('Änderungen (' + anzahlAenderungen() + ')', function () { zeige('aenderungen'); }) : null,
         zustand.paket ? eintrag('Ergebnis speichern', ergebnisSpeichern) : null,
         eintrag('Name ändern: ' + (zustand.name || '(noch keiner)'), function () { namenFragen(false); }));
       dlg.append(h('h2', { text: 'Menü' }), m,
@@ -1033,10 +1235,11 @@
       zustand.paket = p;
       paketIndexieren();
       (await dbAlle('aenderungen')).forEach(function (a) { zustand.aenderungen.set(a.PunktId, a); });
+      (await dbAlle('notizen')).forEach(function (n) { zustand.notizen.set(n.Id, n); });
       var er = await dbLesen('meta', 'ergebnis');
       if (er) zustand.ergebnis = er;
     } catch (e) {
-      zustand.paket = null; zustand.index = null; zustand.aenderungen = new Map();
+      zustand.paket = null; zustand.index = null; zustand.aenderungen = new Map(); zustand.notizen = new Map();
       throw e;
     }
   }
@@ -1049,6 +1252,11 @@
     $('btnAenderungen').addEventListener('click', function () { zeige('aenderungen'); });
     $('btnSpeichern').addEventListener('click', ergebnisSpeichern);
     $('btnGanz').addEventListener('click', ganzerPlan);
+    $('btnNotiz').addEventListener('click', function () {
+      if (zustand.notizModus) { notizModusSetzen(null); return; }
+      blattSchliessen();
+      notizModusSetzen({ art: 'neu' });
+    });
     window.addEventListener('error', function (ev) { hinweisZeigen('Fehler: ' + (ev.message || 'unbekannt'), 'fehler'); });
     window.addEventListener('unhandledrejection', function (ev) {
       var r = ev.reason;
